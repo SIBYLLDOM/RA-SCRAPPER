@@ -10,8 +10,10 @@ HEADERS = [
     "ra_no",
     "ra_url",
     "status",
-    "result_url"
+    "bid_result_url",   # View Bid Results
+    "ra_result_url"     # View RA Results (NEW)
 ]
+
 
 def init_csv(path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -19,89 +21,104 @@ def init_csv(path):
         with open(path, "w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerow(HEADERS)
 
-def extract_current_page(page, csv_path, start_serial):
-    # 🔥 CRITICAL WAIT (fixes empty extraction)
-    page.wait_for_selector("a.bid_no_hover", timeout=15000)
 
-    rows = page.evaluate("""
-    () => {
-        const cards = Array.from(
-            document.querySelectorAll("a.bid_no_hover")
-        ).map(a => a.closest("div.card"));
+def extract_current_page(
+    page,
+    csv_path,
+    start_serial,
+    browser_context,   # kept for compatibility
+    result_csv_path    # kept for compatibility
+):
+    """
+    Extract listing page data ONLY.
+    If 'View Bid Results' or 'View RA Results' buttons exist,
+    capture their URLs without clicking.
+    """
 
-        const data = [];
+    page.wait_for_timeout(1500)
 
-        cards.forEach(card => {
-            if (!card) return;
-
-            let bidNo = "", bidUrl = "";
-            let raNo = "", raUrl = "";
-            let resultUrl = "";
-
-            // --- BID / RA (label based) ---
-            const labels = card.querySelectorAll("span.bid_title");
-
-            labels.forEach(label => {
-                const text = label.innerText.toUpperCase();
-                const next = label.nextElementSibling;
-
-                if (!next || next.tagName !== "A") return;
-
-                const val = next.innerText.trim();
-                const href = next.getAttribute("href");
-
-                if (text.includes("BID NO")) {
-                    bidNo = val;
-                    bidUrl = href ? "https://bidplus.gem.gov.in" + href : "";
-                }
-
-                if (text.includes("RA NO")) {
-                    raNo = val;
-                    raUrl = href ? "https://bidplus.gem.gov.in" + href : "";
-                }
-            });
-
-            // --- STATUS ---
-            let status = "";
-            const txt = card.innerText;
-            const i = txt.indexOf("Status:");
-            if (i !== -1) {
-                status = txt.substring(i + 7).split("\\n")[0].trim();
-            }
-
-            // --- VIEW BID RESULTS ---
-            const btn = card.querySelector(
-                "input.btn.btn-primary[value='View Bid Results']"
-            );
-
-            if (btn) {
-                const onclick = btn.getAttribute("onclick");
-                if (onclick) {
-                    const m = onclick.match(/https?:\\/\\/[^'"]+/);
-                    if (m) resultUrl = m[0];
-                }
-            }
-
-            data.push([
-                bidNo,
-                bidUrl,
-                raNo,
-                raUrl,
-                status,
-                resultUrl
-            ]);
-        });
-
-        return data;
-    }
-    """)
+    cards = page.locator("div.card")
+    total = cards.count()
 
     serial = start_serial
 
     with open(csv_path, "a", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        for row in rows:
-            writer.writerow([serial, *row])
+
+        for i in range(total):
+            card = cards.nth(i)
+
+            bid_no = ""
+            bid_url = ""
+            ra_no = ""
+            ra_url = ""
+            status = ""
+            bid_result_url = ""
+            ra_result_url = ""
+
+            # --- BID / RA DETAILS ---
+            labels = card.locator("span.bid_title")
+            for j in range(labels.count()):
+                label = labels.nth(j)
+                text = label.inner_text().upper()
+
+                anchor = label.locator("xpath=following-sibling::a").first
+                if anchor.count() == 0:
+                    continue
+
+                value = anchor.inner_text().strip()
+                href = anchor.get_attribute("href")
+
+                if "BID NO" in text:
+                    bid_no = value
+                    bid_url = BASE_URL + href if href else ""
+
+                elif "RA NO" in text:
+                    ra_no = value
+                    ra_url = BASE_URL + href if href else ""
+
+            # --- STATUS ---
+            full_text = card.inner_text()
+            if "Status:" in full_text:
+                status = (
+                    full_text.split("Status:")[1]
+                    .split("\n")[0]
+                    .strip()
+                )
+
+            # --- VIEW BID RESULT URL (NO CLICK) ---
+            bid_result_anchor = card.locator(
+                "a:has(input[value='View Bid Results'])"
+            )
+            if bid_result_anchor.count() > 0:
+                href = bid_result_anchor.first.get_attribute("href")
+                if href:
+                    bid_result_url = BASE_URL + href
+                    print("   ↳ Bid Result URL captured")
+
+            # --- VIEW RA RESULT URL (NO CLICK) ---
+            ra_result_anchor = card.locator(
+                "a:has(input[value='View RA Results'])"
+            )
+            if ra_result_anchor.count() > 0:
+                href = ra_result_anchor.first.get_attribute("href")
+                if href:
+                    ra_result_url = BASE_URL + href
+                    print("   ↳ RA Result URL captured")
+
+            # --- SAVE ROW ---
+            writer.writerow([
+                serial,
+                bid_no,
+                bid_url,
+                ra_no,
+                ra_url,
+                status,
+                bid_result_url,
+                ra_result_url
+            ])
+
+            print(f"[ROW {serial}] Extracted")
             serial += 1
 
     return serial

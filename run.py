@@ -2,72 +2,89 @@ from config import SITE_URL, CSV_FILE
 from scraper.browser import get_browser
 from scraper.filters import apply_filters
 from scraper.extractor import init_csv, extract_current_page
-from scraper.bid_result import init_result_csv, extract_bid_result
-from scraper.progress import show_progress, complete
+from scraper.bid_extractor import run_bid_extraction
+import time
 
-MAIN_CSV = "output/main_rowdata.csv"
-RESULT_CSV = "output/bid_result.csv"
-TOTAL_PAGES = 20
+TOTAL_PAGES = 10
+
+
+def scroll_to_top(page):
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(500)
+
+
+def wait_for_cards_soft(page, max_wait=20):
+    """
+    Soft wait until tender cards appear
+    """
+    start = time.time()
+    while time.time() - start < max_wait:
+        try:
+            if page.locator("div.card").count() > 0:
+                return True
+        except:
+            pass
+        page.wait_for_timeout(500)
+    return False
+
 
 def main():
+    print("\n🟡 PHASE-1: Listing Extraction Started")
+
     playwright, browser, page = get_browser()
     context = page.context
 
+    # ---- Open site ----
     page.goto(SITE_URL)
     page.wait_for_load_state("networkidle")
-    apply_filters(page)
 
-    init_csv(MAIN_CSV)
-    init_result_csv(RESULT_CSV)
+    # ---- Apply filters ----
+    apply_filters(page)
+    page.wait_for_load_state("networkidle")
+
+    # ---- Init main CSV ----
+    init_csv(CSV_FILE)
 
     serial_no = 1
 
-    for _ in range(TOTAL_PAGES):
-        rows = page.evaluate("""
-        () => {
-            const cards = document.querySelectorAll("div.card");
-            const rows = [];
+    # ---- PHASE-1: Listing pages ----
+    for page_no in range(1, TOTAL_PAGES + 1):
+        print(f"\n========== PAGE {page_no} ==========")
 
-            cards.forEach(card => {
-                let ref = "";
-                const anchor = card.querySelector("a.bid_no_hover");
-                if (anchor) ref = anchor.innerText.trim();
+        scroll_to_top(page)
+        wait_for_cards_soft(page)
 
-                let resultUrl = "";
-                const btn = card.querySelector(
-                  "input.btn.btn-primary[value='View Bid Results']"
-                );
-                if (btn) {
-                    const onclick = btn.getAttribute("onclick");
-                    if (onclick) {
-                        const match = onclick.match(/https?:\\/\\/[^'"]+/);
-                        if (match) resultUrl = match[0];
-                    }
-                }
+        serial_no = extract_current_page(
+            page=page,
+            csv_path=CSV_FILE,
+            start_serial=serial_no,
+            browser_context=context,
+            result_csv_path=None  # ❌ NOT USED ANYMORE
+        )
 
-                rows.push([ref, resultUrl]);
-            });
+        if page_no < TOTAL_PAGES:
+            next_page = page_no + 1
+            page.evaluate(
+                f"""() => {{
+                    const link = document.querySelector(
+                        "a.page-link[href='#page-{next_page}']"
+                    );
+                    if (link) link.click();
+                }}"""
+            )
+            page.wait_for_timeout(2000)
 
-            return rows;
-        }
-        """)
+    print("\n🟢 PHASE-1 Completed")
 
-        for ref_no, result_url in rows:
-            if result_url:
-                extract_bid_result(
-                    context,
-                    serial_no,
-                    ref_no,
-                    result_url,
-                    RESULT_CSV
-                )
-            serial_no += 1
+    # ---- PHASE-2: Bid Status Extraction ----
+    print("\n🟡 PHASE-2: Bid Result Extraction Started")
+    run_bid_extraction(context)
 
-        page.locator("a.page-link.next").click()
-        page.wait_for_timeout(1500)
+    print("\n✅ ALL PHASES COMPLETED SUCCESSFULLY")
 
-    print("✅ 20 pages + bid results extracted")
-    page.wait_for_timeout(99999999)
+    # ---- Close browser LAST ----
+    browser.close()
+
 
 if __name__ == "__main__":
     main()
